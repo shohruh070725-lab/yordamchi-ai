@@ -123,14 +123,14 @@ async def translate_and_send_pdf(chat_id, uid, in_pdf, orig_name):
         await msg.edit_text(f"Jami {tot} sahifa. Tayyor PDF yig'ilmoqda...")
         chunk_imgs, part = [], 1
         for i in range(tot):
-            r_i, d_i = f"r_{uid}_{i}.png", f"d_{uid}_{i}.png"
-            pdf[i].get_pixmap(dpi=150).save(r_i)
+            r_i, d_i = f"r_{uid}_{i}.jpg", f"d_{uid}_{i}.jpg"
+            pdf[i].get_pixmap(dpi=115).save(r_i, jpg_quality=82)
             await asyncio.to_thread(process_image, r_i, d_i, lang)
             chunk_imgs.append(d_i)
             if os.path.exists(r_i): os.remove(r_i)
             if (i + 1) % 3 == 0 or (i + 1) == tot:
                 await msg.edit_text(f"Jarayon: {i+1}/{tot} sahifa...")
-            if len(chunk_imgs) == 30 or (i + 1) == tot:
+            if len(chunk_imgs) == 15 or (i + 1) == tot:
                 npdf = fitz.open()
                 for im in chunk_imgs:
                     idoc = fitz.open(im)
