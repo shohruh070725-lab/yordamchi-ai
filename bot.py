@@ -14,7 +14,7 @@ ADMIN_NAME = "Shohruh"
 ADMIN_USERNAME = "shohruh_o7o8"
 WAIT_STICKER = "CAACAgIAAxkBAAESYPRrKBoHsBmAfkIBJ7pghDgeL4p3-QACIwADKA9qFCdRJeeMIKQGPQQ"
 DAILY_FREE = 5
-MODEL_NAME = "gemini-3.5-flash-lite"
+MODEL_NAME = "gemini-2.5-flash"
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
@@ -84,34 +84,73 @@ def get_font(sz):
         except Exception: continue
     return ImageFont.load_default()
 
+def draw_centered_text(draw, box, text):
+    x1, y1, x2, y2 = box
+    bw = max(40, x2 - x1)
+    bh = max(30, y2 - y1)
+    best_font = get_font(14)
+    best_wrapped = text
+
+    for size in range(40, 11, -2):
+        font = get_font(size)
+        chars_per_line = max(5, int((bw * 0.92) / (size * 0.52)))
+        wrapped = textwrap.fill(text, width=chars_per_line)
+        bb = draw.multiline_textbbox((0, 0), wrapped, font=font, align="center")
+        if (bb[2] - bb[0]) <= bw * 0.95 and (bb[3] - bb[1]) <= bh * 0.95:
+            best_font = font
+            best_wrapped = wrapped
+            break
+
+    bb = draw.multiline_textbbox((0, 0), best_wrapped, font=best_font, align="center")
+    tx = x1 + (bw - (bb[2] - bb[0])) / 2
+    ty = y1 + (bh - (bb[3] - bb[1])) / 2
+    draw.multiline_text((tx, ty), best_wrapped, fill="black", font=best_font, align="center")
+
 def process_image(in_p, out_p, lang):
     img = Image.open(in_p).convert("RGB")
     w, h = img.size
-    prompt = f"Find all English text blocks in this manga page. Translate every single line into natural {lang}. Never leave English words. Return ONLY a JSON list with keys 'box' ([ymin, xmin, ymax, xmax] 0-1000) and 'text'. Example: [{{\"box\":[100,100,200,300],\"text\":\"Salom\"}}]"
-    try:
-        raw = client.models.generate_content(model=MODEL_NAME, contents=[img, prompt]).text.strip()
-        if "```" in raw: raw = raw.split("```")[1].replace("json", "").strip()
-        blocks = json.loads(raw)
-    except Exception:
-        blocks = []
     draw = ImageDraw.Draw(img)
-    for b in blocks:
-        box, txt = b.get("box", []), b.get("text", "").strip()
-        if len(box) != 4 or not txt: continue
-        x1, y1, x2, y2 = int(box[1]/1000*w), int(box[0]/1000*h), int(box[3]/1000*w), int(box[2]/1000*h)
-        draw.rectangle([x1, y1, x2, y2], fill="white")
-        bw, bh = max(25, x2 - x1), max(20, y2 - y1)
-        fsz = max(12, min(28, int(bh * 0.25)))
-        fnt = get_font(fsz)
-        wrapped = textwrap.fill(txt, width=max(6, int(bw / (fsz * 0.55))))
-        while fsz > 10:
-            bb = draw.multiline_textbbox((0, 0), wrapped, font=fnt)
-            if (bb[2] - bb[0]) <= bw and (bb[3] - bb[1]) <= bh: break
-            fsz -= 2
-            fnt = get_font(fsz)
-            wrapped = textwrap.fill(txt, width=max(6, int(bw / (fsz * 0.55))))
-        draw.multiline_text((x1 + 4, y1 + 4), wrapped, fill="black", font=fnt)
-    img.save(out_p)
+    chunk_h = 1500
+
+    for y_off in range(0, h, chunk_h):
+        crop_b = min(h, y_off + chunk_h)
+        chunk = img.crop((0, y_off, w, crop_b))
+        cw, ch = chunk.size
+        if ch < 50:
+            continue
+
+        prompt = (
+            f"Analyze this manga/webtoon strip. Find EVERY speech bubble, thought bubble, and text box containing English text. "
+            f"Group lines inside the SAME bubble into ONE single box. "
+            f"Translate each full bubble naturally into {lang} (do not leave any English words). "
+            f"Return ONLY a valid JSON list with keys 'box' ([ymin, xmin, ymax, xmax] 0-1000 covering the ENTIRE English text) and 'text'. "
+            f'Example: [{{"box":[100,100,200,300],"text":"Bu mumkin emas!"}}]'
+        )
+        try:
+            raw = client.models.generate_content(model=MODEL_NAME, contents=[chunk, prompt]).text.strip()
+            if "```json" in raw:
+                raw = raw.split("```json")[1].split("```")[0].strip()
+            elif "```" in raw:
+                raw = raw.split("```")[1].split("```")[0].strip()
+            blocks = json.loads(raw)
+        except Exception:
+            blocks = []
+
+        for b in blocks:
+            box, txt = b.get("box", []), b.get("text", "").strip()
+            if len(box) != 4 or not txt:
+                continue
+            pad_x = int(cw * 0.015)
+            pad_y = int(ch * 0.012)
+            x1 = max(0, int(box[1] / 1000 * cw) - pad_x)
+            y1 = max(0, int(box[0] / 1000 * ch) - pad_y) + y_off
+            x2 = min(w, int(box[3] / 1000 * cw) + pad_x)
+            y2 = min(h, int(box[2] / 1000 * ch) + pad_y) + y_off
+
+            draw.rounded_rectangle([x1, y1, x2, y2], radius=14, fill="white")
+            draw_centered_text(draw, (x1, y1, x2, y2), txt)
+
+    img.save(out_p, quality=95)
 
 async def translate_and_send_pdf(chat_id, uid, in_pdf, orig_name):
     lang = user_langs.get(uid, "O'zbek tilida")
@@ -124,7 +163,7 @@ async def translate_and_send_pdf(chat_id, uid, in_pdf, orig_name):
         chunk_imgs, part = [], 1
         for i in range(tot):
             r_i, d_i = f"r_{uid}_{i}.jpg", f"d_{uid}_{i}.jpg"
-            pdf[i].get_pixmap(dpi=115).save(r_i, jpg_quality=82)
+            pdf[i].get_pixmap(dpi=180).save(r_i, jpg_quality=92)
             await asyncio.to_thread(process_image, r_i, d_i, lang)
             chunk_imgs.append(d_i)
             if os.path.exists(r_i): os.remove(r_i)
